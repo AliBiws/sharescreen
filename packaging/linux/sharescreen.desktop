@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=ShareScreen
+Comment=Share your screen on the local network
+Exec=sharescreen
+Icon=sharescreen
+Categories=Network;RemoteAccess;
+Terminal=false

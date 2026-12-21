@@ -1,0 +1,7 @@
+# Standalone Windows builds: link the C runtime statically, so the .exe
+# runs without the Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
