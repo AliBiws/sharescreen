@@ -88,7 +88,11 @@ jobs:
           # GUI-subsystem exe: wait for it and check the exit code.
           $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "--selftest" -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { throw "selftest failed with exit code $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) {
+            $why = if (Test-Path selftest-error.txt) { Get-Content selftest-error.txt -Raw } else { "exit code $($p.ExitCode)" }
+            Write-Output "::error title=selftest::$why"
+            throw "selftest failed: $why"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: ShareScreen-windows-${{ matrix.arch }}

@@ -3,3 +3,4 @@
 /AppDir
 /.tools
 .DS_Store
+/selftest-error.txt

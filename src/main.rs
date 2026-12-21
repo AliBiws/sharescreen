@@ -17,6 +17,10 @@ fn main() -> eframe::Result {
     if args.get(1).map(|a| a == "--selftest").unwrap_or(false) {
         if let Err(e) = selftest::run(&args[2..]) {
             eprintln!("selftest failed: {e:#}");
+            // CI: surface the reason as a GitHub annotation. Windows GUI builds
+            // have no stdout, so also leave it in a file the workflow prints.
+            println!("::error title=selftest::{e:#}");
+            let _ = std::fs::write("selftest-error.txt", format!("{e:#}"));
             std::process::exit(1);
         }
         return Ok(());

@@ -71,6 +71,9 @@ struct Member {
     subscribed: Vec<u32>,
     outbox: VecDeque<(u8, Vec<u8>)>,
     socket: TcpStream,
+    /// Removed by the host: gone from the roster right away; the connection
+    /// closes once the farewell message is delivered.
+    removed: bool,
 }
 
 impl RoomInner {
@@ -82,7 +85,10 @@ impl RoomInner {
     }
 
     fn roster(&self) -> Roster {
-        Roster { participants: self.members.values().map(|m| m.info.clone()).collect(), locked: self.locked }
+        Roster {
+            participants: self.members.values().filter(|m| !m.removed).map(|m| m.info.clone()).collect(),
+            locked: self.locked,
+        }
     }
 }
 
@@ -90,8 +96,8 @@ impl RoomShared {
     fn notify(&self, inner: &RoomInner) {
         {
             let mut a = self.announce.lock();
-            a.participants = inner.members.len() as u32;
-            a.presenting = inner.members.values().filter(|m| m.info.presenting).count() as u32;
+            a.participants = inner.members.values().filter(|m| !m.removed).count() as u32;
+            a.presenting = inner.members.values().filter(|m| !m.removed && m.info.presenting).count() as u32;
             a.locked = inner.locked;
         }
         self.changed.notify_all();
@@ -199,9 +205,31 @@ fn reject(stream: &TcpStream, code: RejectCode, message: &str) -> anyhow::Result
     let mut w = stream;
     protocol::write_msg(&mut w, kind::REJECT, &protocol::json(&Reject { code, message: message.into() }))?;
     w.flush()?;
-    thread::sleep(Duration::from_millis(50));
-    let _ = stream.shutdown(Shutdown::Both);
+    close_gracefully(stream);
     Ok(())
+}
+
+/// Close after a final message so that it is actually delivered.
+///
+/// Closing a socket that still has unread incoming data (for example the
+/// client's pings) makes Linux and Windows send a reset, which can destroy
+/// the final message before the client reads it. So: send FIN, drain what
+/// the client still sends until it closes its side (or a timeout), then close.
+fn close_gracefully(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut sink = [0u8; 16 * 1024];
+    let mut r = stream;
+    while Instant::now() < deadline {
+        match std::io::Read::read(&mut r, &mut sink) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(_) => break,
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 fn handle_member(stream: TcpStream, addr: SocketAddr, shared: &RoomShared) -> anyhow::Result<()> {
@@ -274,6 +302,7 @@ fn handle_member(stream: TcpStream, addr: SocketAddr, shared: &RoomShared) -> an
                 subscribed: Vec::new(),
                 outbox: VecDeque::new(),
                 socket: stream.try_clone()?,
+                removed: false,
             },
         );
         g.touch(true);
@@ -294,8 +323,17 @@ fn handle_member(stream: TcpStream, addr: SocketAddr, shared: &RoomShared) -> an
     if sent.is_ok() {
         thread::scope(|scope| {
             let sender = scope.spawn(|| {
-                let _ = send_loop(id, writer, shared);
-                let _ = stream.shutdown(Shutdown::Both);
+                match send_loop(id, writer, shared) {
+                    // Final message sent (removed / room ended): half-close and
+                    // let the reader drain until the client hangs up.
+                    Ok(true) => {
+                        let _ = stream.shutdown(Shutdown::Write);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    }
+                    _ => {
+                        let _ = stream.shutdown(Shutdown::Both);
+                    }
+                }
             });
             let r = read_loop(id, &mut reader, shared);
             let _ = stream.shutdown(Shutdown::Both);
@@ -322,18 +360,22 @@ fn read_loop(id: u32, reader: &mut impl std::io::Read, shared: &RoomShared) -> a
     loop {
         let k = protocol::read_msg(reader, &mut buf)?;
         let mut g = shared.inner.lock();
-        if !g.members.contains_key(&id) {
-            return Ok(());
+        match g.members.get(&id) {
+            None => return Ok(()),
+            Some(m) if m.removed => continue, // drain until the client hangs up
+            Some(_) => {}
         }
         match k {
             kind::FRAME => {
                 let me = g.members.get_mut(&id).unwrap();
-                if me.scene.apply_wire(&buf).is_err() {
+                // Only between SHARE_START and SHARE_STOP. Frames still in
+                // flight after the host stopped this presentation are dropped,
+                // so they cannot switch presenting back on.
+                if !me.info.presenting || me.scene.apply_wire(&buf).is_err() {
                     continue;
                 }
                 let (w, h) = (me.scene.width as u32, me.scene.height as u32);
-                let roster = !me.info.presenting || me.info.width != w || me.info.height != h;
-                me.info.presenting = true;
+                let roster = me.info.width != w || me.info.height != h;
                 me.info.width = w;
                 me.info.height = h;
                 g.touch(roster);
@@ -381,6 +423,9 @@ fn read_loop(id: u32, reader: &mut impl std::io::Read, shared: &RoomShared) -> a
                                 message: "The host removed you from the room.".into(),
                             };
                             t.outbox.push_back((kind::REJECT, protocol::json(&r)));
+                            t.removed = true;
+                            t.info.presenting = false;
+                            t.scene.clear();
                         }
                     }
                     HostCmd::Remove(_) => {}
@@ -394,7 +439,8 @@ fn read_loop(id: u32, reader: &mut impl std::io::Read, shared: &RoomShared) -> a
     }
 }
 
-fn send_loop(id: u32, mut w: BufWriter<TcpStream>, shared: &RoomShared) -> anyhow::Result<()> {
+/// Returns `Ok(true)` after sending a final REJECT (graceful close wanted).
+fn send_loop(id: u32, mut w: BufWriter<TcpStream>, shared: &RoomShared) -> anyhow::Result<bool> {
     let mut last_seq = 0u64;
     let mut last_roster = 0u64;
     let mut streams: HashMap<u32, SendState> = HashMap::new();
@@ -415,7 +461,7 @@ fn send_loop(id: u32, mut w: BufWriter<TcpStream>, shared: &RoomShared) -> anyho
             } else {
                 let roster = (g.roster_seq != last_roster).then(|| g.roster());
                 last_roster = g.roster_seq;
-                let Some(me) = g.members.get_mut(&id) else { return Ok(()) };
+                let Some(me) = g.members.get_mut(&id) else { return Ok(false) };
                 for m in me.outbox.drain(..) {
                     close |= m.0 == kind::REJECT;
                     msgs.push(m);
@@ -426,7 +472,7 @@ fn send_loop(id: u32, mut w: BufWriter<TcpStream>, shared: &RoomShared) -> anyho
                 }
                 streams.retain(|sid, _| subscribed.contains(sid) && g.members.contains_key(sid));
                 for sid in subscribed {
-                    let Some(presenter) = g.members.get(&sid) else { continue };
+                    let Some(presenter) = g.members.get(&sid).filter(|m| !m.removed) else { continue };
                     if sid == id {
                         continue;
                     }
@@ -447,8 +493,7 @@ fn send_loop(id: u32, mut w: BufWriter<TcpStream>, shared: &RoomShared) -> anyho
         }
         w.flush()?;
         if close {
-            thread::sleep(Duration::from_millis(50));
-            return Ok(());
+            return Ok(true);
         }
     }
 }
