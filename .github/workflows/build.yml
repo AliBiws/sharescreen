@@ -23,7 +23,7 @@ env:
 jobs:
   check:
     name: Lint & test
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -118,8 +118,9 @@ jobs:
 
   linux:
     name: Linux x86_64
-    # Oldest supported Ubuntu: binaries built here run on newer distros too.
-    runs-on: ubuntu-22.04
+    # Oldest Ubuntu with PipeWire >= 1.0, which the capture library's
+    # bindings need. Binaries built here run on this release and newer.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -2,8 +2,8 @@
 # Builds a standalone Linux AppImage (libraries bundled) plus a plain
 # tarball: dist/ShareScreen-<version>-linux-<arch>.AppImage / .tar.gz
 #
-# Build on the oldest distro you want to support (CI uses Ubuntu 22.04):
-# the result runs on that glibc and newer.
+# Build on the oldest distro you want to support (CI uses Ubuntu 24.04,
+# the oldest with PipeWire >= 1.0): the result runs on that glibc and newer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

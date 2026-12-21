@@ -48,7 +48,7 @@ Builds of every commit are also under **[Actions](https://github.com/AliBiws/sha
 | 🪟 Windows (Intel/AMD) | `ShareScreen-<ver>-windows-x64.exe` |
 | 🪟 Windows on ARM | `ShareScreen-<ver>-windows-arm64.exe` |
 | 🍎 macOS (Apple Silicon + Intel) | `ShareScreen-<ver>-macos-universal.dmg` |
-| 🐧 Linux | `ShareScreen-<ver>-linux-x86_64.AppImage` |
+| 🐧 Linux (Ubuntu 24.04+, Debian 13+, Fedora 40+) | `ShareScreen-<ver>-linux-x86_64.AppImage` |
 
 > [!NOTE]
 > The apps are not code-signed yet.
@@ -75,7 +75,7 @@ netsh advfirewall firewall add rule name="ShareScreen" dir=in action=allow progr
 
 **🍎 macOS:** the first time you present, allow **Screen Recording**. Allow **Local Network** access too, if asked.
 
-**🐧 Linux:** works on X11. On Wayland, whether screen capture works depends on your desktop environment.
+**🐧 Linux:** needs a 2024-or-newer distro with PipeWire 1.0+ (Ubuntu 24.04, Debian 13, Fedora 40, or newer). Works on X11. On Wayland, whether screen capture works depends on your desktop environment.
 
 ## 🔐 Security
 
